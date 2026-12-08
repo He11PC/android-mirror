@@ -41,9 +41,14 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.internal.tls.OkHostnameVerifier
+import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.channels.Channels
@@ -51,13 +56,12 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.time.Instant
-import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
-import javax.xml.namespace.QName
 
 class Backup_WebDav(
     private val backupID: Int,
@@ -89,6 +93,10 @@ class Backup_WebDav(
     private val tmpDirectory by lazy { Paths.get(App.instance.filesDir.toString()+"/$backupID/tmp") }
 
     private var warningTriggered = false
+
+    private val httpDate = DateTimeFormatter.ofPattern("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US).withZone(ZoneOffset.UTC)
+    private enum class DateMethod { X_OC_MTIME, GET_LAST_MODIFIED }
+    private val dateMethodEnabled = ConcurrentHashMap<DateMethod, Boolean>().apply { DateMethod.entries.forEach { put(it, true) } }
 
     private val progress by lazy { Backup_WebDav_Monitor(backupID, reportFrequency) }
 
@@ -362,11 +370,39 @@ class Backup_WebDav(
 
     /** Upload file to WebDav server **/
     private fun upload(webdav: Sardine, srcPath: Path, destUrl: String, file: WorkerBackup_File, canRetry: Boolean): Boolean {
-        try { webdav.put(destUrl, srcPath.toFile(), null) }
+        val xOCMTime = file.last_modified.takeIf { dateMethodEnabled[DateMethod.X_OC_MTIME] == true && it.epochSecond > 0 }
+        val dateAccepted = try {
+            if(xOCMTime != null)
+                putWithXOCMTime(destUrl, srcPath.toFile(), xOCMTime)
+            else {
+                webdav.put(destUrl, srcPath.toFile(), null)
+                false
+            }
+        }
         catch(exp: Exception) { throw CriticalException(null, "${file.name}: "+ localeContext.getString(R.string.error_file_copy), exp.message) }
 
-        setDate(destUrl, file.last_modified, webdav)
-        val transferResult = verifyTransfer(destUrl, file.last_modified, file.size, webdav)
+        var transferResult: WorkerBackup_TransferResult? = null
+        for(method in DateMethod.entries) {
+            if(dateMethodEnabled[method] != true) continue
+
+            when(method) {
+                DateMethod.X_OC_MTIME -> {
+                    if(xOCMTime == null) continue
+                    if(!dateAccepted) {
+                        dateMethodEnabled[method] = false
+                        continue
+                    }
+                }
+                DateMethod.GET_LAST_MODIFIED -> setDate(destUrl, file.last_modified, webdav)
+            }
+
+            transferResult = verifyTransfer(destUrl, file.last_modified, file.size, webdav)
+            if(!transferResult.sizeIsOK || transferResult.dateIsOK) break
+            dateMethodEnabled[method] = false
+        }
+
+        if(transferResult == null)
+            transferResult = verifyTransfer(destUrl, file.last_modified, file.size, webdav)
 
         return if(!transferResult.sizeIsOK) {
             alertWrongFileSize(file.name, canRetry)
@@ -375,6 +411,22 @@ class Backup_WebDav(
         else {
             manageDate(transferResult.dateIsOK)
             true
+        }
+    }
+
+    /** Put file on the server with X-OC-Mtime (NextCloud) **/
+    private fun putWithXOCMTime(url: String, file: File, xOCMTime: Instant): Boolean {
+        val request = Request.Builder()
+            .url(url)
+            .header("X-OC-MTime", xOCMTime.epochSecond.toString())
+            .put(file.asRequestBody("application/octet-stream".toMediaType()))
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            if(!response.isSuccessful)
+                throw IOException("PUT ${response.code}: ${response.message}")
+
+            return response.header("X-OC-MTime")?.equals("accepted", true) == true
         }
     }
 
@@ -477,10 +529,7 @@ class Backup_WebDav(
 
     /** Change last modified date on remote server file (usually prohibited by servers) **/
     private fun setDate(fileUrl: String, date: Instant, webdav: Sardine) {
-        val dtf = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'").withZone(ZoneId.of("UTC"))
-        val props: HashMap<QName, String> = HashMap()
-        props[SardineUtil.createQNameWithDefaultNamespace("getlastmodified")] = dtf.format(date)
-
+        val props = mapOf(SardineUtil.createQNameWithDefaultNamespace("getlastmodified") to httpDate.format(date))
         try { webdav.patch(fileUrl, props) }
         catch (_: Exception) { }
     }

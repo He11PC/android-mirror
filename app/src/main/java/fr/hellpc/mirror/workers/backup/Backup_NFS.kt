@@ -269,7 +269,8 @@ class Backup_NFS(
         try {
             Channels.newChannel(reader).use { inputChannel ->
                 val buffer = ByteBuffer.allocate(1024*1024)
-                Channels.newChannel(NfsFileOutputStream(destFile)).use { outputChannel ->
+                val nfsOutputStream = NfsFileOutputStream(destFile)
+                Channels.newChannel(nfsOutputStream).use { outputChannel ->
                     while(inputChannel.read(buffer) > 0) {
                         buffer.flip()
                         val bytesWritten = outputChannel.write(buffer)
@@ -277,6 +278,7 @@ class Backup_NFS(
                         buffer.clear()
                     }
 
+                    nfsOutputStream.flush()
                     reportProgress(file.size)
                 }
             }
@@ -306,13 +308,13 @@ class Backup_NFS(
 
     /** Check if file transfer went wrong **/
     private fun verifyTransfer(file: Nfs3File, date: Instant, size: Long): WorkerBackup_TransferResult {
-        val fileDate = try { file.lastModified() }
+        val fileAttr = try { file.attributes }
         catch (_: Exception) { return WorkerBackup_TransferResult(false, false) }
 
-        val fileSize = try { file.attributes.size }
-        catch (_: Exception) { return WorkerBackup_TransferResult(false, false) }
-
-        return WorkerBackup_TransferResult(dateIsOK(date, Instant.ofEpochMilli(fileDate)), fileIsOK(size, fileSize))
+        return WorkerBackup_TransferResult(
+            dateIsOK(date, Instant.ofEpochMilli(fileAttr.mtime.timeInMillis)),
+            fileIsOK(size, fileAttr.size)
+        )
     }
 
 

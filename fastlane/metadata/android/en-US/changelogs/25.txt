@@ -1,0 +1,3 @@
+- Added preservation of the last-modified date for Nextcloud files
+- Minor NFS optimization
+- Library updates

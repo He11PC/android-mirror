@@ -19,8 +19,8 @@ android {
         minSdk = 26
         targetSdk = 37
 
-        versionCode = 24
-        versionName = "26.11.20"
+        versionCode = 25
+        versionName = "26.12.07"
 
         javaCompileOptions {
             annotationProcessorOptions { arguments += mapOf("room.incremental" to "true", "room.expandProjection" to "true") }
@@ -94,7 +94,7 @@ dependencies {
 
     // Security
     implementation("androidx.security:security-crypto:1.1.0")
-    implementation("androidx.biometric:biometric:1.1.0")
+    implementation("androidx.biometric:biometric:1.4.0")
 
     // WorkManager
     implementation("androidx.work:work-runtime-ktx:2.12.0")
@@ -107,7 +107,7 @@ dependencies {
     // FTP
     implementation("commons-net:commons-net:3.13.0")
     // SFTP
-    implementation("com.github.mwiede:jsch:2.28.8")
+    implementation("com.github.mwiede:jsch:2.28.9")
     // WebDav
     implementation("com.github.thegrizzlylabs:sardine-android:0.9")
     implementation("io.github.rburgst:okhttp-digest:3.1.1")
